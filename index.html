@@ -48,7 +48,7 @@
   .who{color:var(--muted);font-size:12px}
   .wrap{max-width:1000px;margin:0 auto;padding:20px}
 
-  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:18px}
   .stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;text-align:center}
   .stat .n{font-size:30px;font-weight:800;line-height:1}
   .stat .l{color:var(--muted);font-size:12px;margin-top:6px}
@@ -153,6 +153,7 @@
       <div class="stat total"><div class="n" id="stTotal">0</div><div class="l">إجمالي الأكواد</div></div>
       <div class="stat used"><div class="n" id="stUsed">0</div><div class="l">مُفعّلة</div></div>
       <div class="stat free"><div class="n" id="stFree">0</div><div class="l">متاحة</div></div>
+      <div class="stat used"><div class="n" id="stRemote">0</div><div class="l">مُفعّلة عن بُعد</div></div>
     </div>
 
     <div class="toolbar">
@@ -174,6 +175,15 @@
       <tbody id="rows"></tbody>
     </table>
     <div id="empty" class="empty hidden">لا توجد أكواد مطابقة.</div>
+
+    <h3 style="margin:28px 0 10px">📡 أجهزة مُفعّلة عن بُعد (برمز الجهاز — بدون كود)</h3>
+    <table>
+      <thead><tr>
+        <th>رمز الجهاز</th><th>الحالة</th><th>آخر تغيير</th><th>صاحب الجهاز</th><th style="width:130px">إجراءات</th>
+      </tr></thead>
+      <tbody id="remoteRows"></tbody>
+    </table>
+    <div id="remoteEmpty" class="empty hidden">لا توجد أجهزة مُفعّلة عن بُعد.</div>
   </div>
 </div>
 
@@ -181,7 +191,7 @@
 
 <script>
 /* ------------------------------------------------------------------ */
-let db, auth, allCodes = [], filter = 'all', unsub = null;
+let db, auth, allCodes = [], filter = 'all', unsub = null, allRemote = [], unsubRemote = null;
 
 function configReady(){ return !FIREBASE_CONFIG.apiKey.startsWith("PASTE"); }
 
@@ -243,7 +253,7 @@ function doLogin(){
   auth.signInWithEmailAndPassword(email, pass)
     .catch(e => err('loginErr', mapAuthErr(e.code)));
 }
-function doLogout(){ if(unsub) unsub(); auth.signOut(); }
+function doLogout(){ if(unsub) unsub(); if(unsubRemote) unsubRemote(); auth.signOut(); }
 
 function showLogin(){ show('login'); hide('app'); }
 function showApp(user){
@@ -260,12 +270,42 @@ function listen(){
     allCodes.sort((a,b)=>a.id.localeCompare(b.id));
     updateStats(); render();
   }, e => toast('خطأ في القراءة: '+e.message));
+  if(unsubRemote) unsubRemote();
+  unsubRemote = db.collection('nms_devices').onSnapshot(snap => {
+    allRemote = snap.docs.map(d => ({ id:d.id, ...d.data() }));
+    allRemote.sort((a,b)=>tsOf(b)-tsOf(a));
+    updateStats(); render();
+  }, e => toast('خطأ في قراءة الأجهزة: '+e.message));
+}
+function tsOf(d){ const t = d.activatedAt || d.updatedAt; return t && t.toMillis ? t.toMillis() : 0; }
+function fmtDate(d){ const ms = tsOf(d); if(!ms) return '—';
+  return new Date(ms).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
+function prettyDev(id){ return (id||'').replace(/(.{4})(?=.)/g,'$1-'); }
+function renderRemote(q){
+  const list = allRemote.filter(d => !q || d.id.toUpperCase().replace(/[^A-Z0-9]/g,'').includes(q)
+      || (d.name||'').toUpperCase().includes(q));
+  document.getElementById('remoteEmpty').classList.toggle('hidden', list.length>0);
+  document.getElementById('remoteRows').innerHTML = list.map(d => `<tr>
+      <td class="code">${esc(prettyDev(d.id))}</td>
+      <td><span class="badge ${d.stopped?'free':'used'}">${d.stopped?'موقوف':'مُفعّل'}</span></td>
+      <td>${fmtDate(d)}</td>
+      <td><input class="buyer-in" value="${esc(d.name||'')}" placeholder="اسم صاحب الجهاز"
+            onchange="saveRemoteName('${esc(d.id)}', this.value)"></td>
+      <td><div class="row-actions">
+        <a class="btn-ghost" style="text-decoration:none" href="https://iphonesalha-web.github.io/lb4k-push-q7w/nms.html" target="_blank">إدارة</a>
+      </div></td>
+    </tr>`).join('');
+}
+function saveRemoteName(id, name){
+  db.collection('nms_devices').doc(id).set({ name:name.trim() }, { merge:true })
+    .then(()=>toast('تم الحفظ')).catch(e=>toast('خطأ: '+e.message));
 }
 
 function updateStats(){
   const total = allCodes.length;
   const used = allCodes.filter(isUsed).length;
   set('stTotal', total); set('stUsed', used); set('stFree', total-used);
+  set('stRemote', allRemote.filter(d=>!d.stopped).length);
 }
 
 /* ---------------- Render ---------------- */
@@ -288,6 +328,7 @@ function render(){
     return true;
   });
   document.getElementById('empty').classList.toggle('hidden', list.length>0);
+  renderRemote(q);
   rows.innerHTML = list.map(c => {
     const used = isUsed(c);
     return `<tr>
