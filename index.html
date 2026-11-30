@@ -184,6 +184,15 @@
       <tbody id="remoteRows"></tbody>
     </table>
     <div id="remoteEmpty" class="empty hidden">لا توجد أجهزة مُفعّلة عن بُعد.</div>
+
+    <h3 style="margin:28px 0 10px">🎁 أجهزة في الفترة التجريبية (7 أيام)</h3>
+    <table>
+      <thead><tr>
+        <th>معرّف الجهاز</th><th>الجهاز</th><th>بدأت</th><th>الحالة</th><th style="width:150px">إجراءات</th>
+      </tr></thead>
+      <tbody id="trialRows"></tbody>
+    </table>
+    <div id="trialEmpty" class="empty hidden">لا توجد تجارب بعد.</div>
   </div>
 </div>
 
@@ -191,7 +200,7 @@
 
 <script>
 /* ------------------------------------------------------------------ */
-let db, auth, allCodes = [], filter = 'all', unsub = null, allRemote = [], unsubRemote = null;
+let db, auth, allCodes = [], filter = 'all', unsub = null, allRemote = [], unsubRemote = null, allTrials = [], unsubTrials = null;
 
 function configReady(){ return !FIREBASE_CONFIG.apiKey.startsWith("PASTE"); }
 
@@ -253,7 +262,7 @@ function doLogin(){
   auth.signInWithEmailAndPassword(email, pass)
     .catch(e => err('loginErr', mapAuthErr(e.code)));
 }
-function doLogout(){ if(unsub) unsub(); if(unsubRemote) unsubRemote(); auth.signOut(); }
+function doLogout(){ if(unsub) unsub(); if(unsubRemote) unsubRemote(); if(unsubTrials) unsubTrials(); auth.signOut(); }
 
 function showLogin(){ show('login'); hide('app'); }
 function showApp(user){
@@ -270,12 +279,49 @@ function listen(){
     allCodes.sort((a,b)=>a.id.localeCompare(b.id));
     updateStats(); render();
   }, e => toast('خطأ في القراءة: '+e.message));
+  listenTrials();
   if(unsubRemote) unsubRemote();
   unsubRemote = db.collection('nms_devices').onSnapshot(snap => {
     allRemote = snap.docs.map(d => ({ id:d.id, ...d.data() }));
     allRemote.sort((a,b)=>tsOf(b)-tsOf(a));
     updateStats(); render();
   }, e => toast('خطأ في قراءة الأجهزة: '+e.message));
+}
+function listenTrials(){
+  if(unsubTrials) unsubTrials();
+  unsubTrials = db.collection('trials').onSnapshot(snap => {
+    allTrials = snap.docs.map(d => ({ id:d.id, ...d.data() }));
+    allTrials.sort((a,b)=>trialStart(b)-trialStart(a));
+    render();
+  }, e => console.warn('trials', e.message));
+}
+function trialStart(t){ return t.startedAt && t.startedAt.toMillis ? t.startedAt.toMillis() : 0; }
+function trialEnd(t){ return trialStart(t) + (7 + (t.extraDays||0)) * 86400000; }
+function renderTrials(q){
+  const usedDevs = new Set(allCodes.filter(isUsed).map(c => (c.deviceId||'').toUpperCase()));
+  const list = allTrials.filter(t => !q || t.id.toUpperCase().includes(q) || (t.model||'').toUpperCase().includes(q));
+  document.getElementById('trialEmpty').classList.toggle('hidden', list.length>0);
+  document.getElementById('trialRows').innerHTML = list.map(t => {
+    const left = Math.ceil((trialEnd(t) - Date.now())/86400000);
+    const bought = usedDevs.has(t.id.toUpperCase());
+    const st = bought ? '<span class="badge used">اشترى ✓</span>'
+      : left > 0 ? `<span class="badge free">باقي ${left} يوم</span>`
+      : '<span class="badge" style="background:#5a1d1d;color:#ffb4b4">انتهت</span>';
+    const d = trialStart(t) ? new Date(trialStart(t)).toLocaleDateString('de-DE') : '—';
+    return `<tr>
+      <td><div class="dev">${esc(t.id)}</div></td>
+      <td>${esc(t.model||'—')}</td>
+      <td>${d}${t.extraDays?` <span class="muted">(+${t.extraDays} يوم)</span>`:''}</td>
+      <td>${st}</td>
+      <td><div class="row-actions">
+        <button class="btn-ghost" onclick="extendTrial('${esc(t.id)}', ${t.extraDays||0})">+7 أيام</button>
+      </div></td>
+    </tr>`;
+  }).join('');
+}
+function extendTrial(id, cur){
+  db.collection('trials').doc(id).update({ extraDays: cur + 7 })
+    .then(()=>toast('تم تمديد التجربة 7 أيام')).catch(e=>toast('خطأ: '+e.message));
 }
 function tsOf(d){ const t = d.activatedAt || d.updatedAt; return t && t.toMillis ? t.toMillis() : 0; }
 function fmtDate(d){ const ms = tsOf(d); if(!ms) return '—';
@@ -329,6 +375,7 @@ function render(){
   });
   document.getElementById('empty').classList.toggle('hidden', list.length>0);
   renderRemote(q);
+  renderTrials(q);
   rows.innerHTML = list.map(c => {
     const used = isUsed(c);
     return `<tr>
